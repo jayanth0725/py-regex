@@ -1,3 +1,23 @@
+from dataclasses import dataclass
+from enum import Enum, auto
+
+
+class TokenKind(Enum):
+    LITERAL = auto()
+    OPERATOR = auto()
+    EPSILON = auto()
+
+
+@dataclass(frozen=True)
+class Token:
+    kind: TokenKind
+    value: str = ""
+
+
+EPSILON_TOKEN = Token(TokenKind.EPSILON)
+OPERATOR_CHARS = set("+*|.()+?[]-")
+
+
 def tokenise_regex(regex_str):
     tokens = []
     i = 0
@@ -5,24 +25,19 @@ def tokenise_regex(regex_str):
 
     while i < length:
         if regex_str[i] == '\\' and i + 1 < length:
-            # Group the backslash and the escaped character as one token
-            tokens.append('\\' + regex_str[i+1])
+            # Group the backslash and the escaped character as one literal token
+            tokens.append(Token(TokenKind.LITERAL, regex_str[i+1]))
             i += 2
         else:
-            tokens.append(regex_str[i])
+            kind = TokenKind.OPERATOR if regex_str[i] in OPERATOR_CHARS else TokenKind.LITERAL
+            tokens.append(Token(kind, regex_str[i]))
             i += 1
 
     return tokens
 
 
 def is_operand(token):
-    # If the token is an escaped character (eg. '\.'), it is always an operand
-    if len(token) > 1 and token.startswith('\\'):
-        return True
-
-    # Otherwise, it's an operand if it's not a metacharacter
-    allowed_ops = set("+*|.()+?[]-")
-    return token not in allowed_ops
+    return token.kind in (TokenKind.LITERAL, TokenKind.EPSILON)
 
 
 def is_malformed(tokens):
@@ -30,25 +45,35 @@ def is_malformed(tokens):
         return False
 
     # Check for stacked quantifiers
-    quantifiers = set(["*", "+", "?"])
+    quantifiers = {
+        Token(TokenKind.OPERATOR, "*"),
+        Token(TokenKind.OPERATOR, "+"),
+        Token(TokenKind.OPERATOR, "?"),
+    }
+    union_op = Token(TokenKind.OPERATOR, "|")
+    lparen_op = Token(TokenKind.OPERATOR, "(")
+    rparen_op = Token(TokenKind.OPERATOR, ")")
+    lbracket_op = Token(TokenKind.OPERATOR, "[")
+    rbracket_op = Token(TokenKind.OPERATOR, "]")
+
     for i in range(len(tokens) - 1):
         if tokens[i] in quantifiers and tokens[i+1] in quantifiers:
             return True
 
         # Check for empty or missing operands with '|'
-        if tokens[i] == '|' and tokens[i+1] == '|':
+        if tokens[i] == union_op and tokens[i+1] == union_op:
             return True
 
     # Check if the tokens starts or ends without an operand before an operator
-    if tokens[0] in {'|', '*', '+', '?'}:
+    if tokens[0] in (quantifiers | {union_op}):
         return True
-    if tokens[-1] == '|':
+    if tokens[-1] == union_op:
         return True
 
     # Check for unbalanced paranthesis/brackets
-    if tokens.count('(') != tokens.count(')'):
+    if tokens.count(lparen_op) != tokens.count(rparen_op):
         return True
-    if tokens.count('[') != tokens.count(']'):
+    if tokens.count(lbracket_op) != tokens.count(rbracket_op):
         return True
 
     return False
@@ -59,13 +84,20 @@ def preprocess_character_classes(tokens):
     i = 0
     length = len(tokens)
 
+    lbracket_op = Token(TokenKind.OPERATOR, '[')
+    rbracket_op = Token(TokenKind.OPERATOR, ']')
+    dash_op = Token(TokenKind.OPERATOR, '-')
+    lparen_op = Token(TokenKind.OPERATOR, '(')
+    rparen_op = Token(TokenKind.OPERATOR, ')')
+    union_op = Token(TokenKind.OPERATOR, '|')
+
     while i < length:
-        if tokens[i] == '[':
+        if tokens[i] == lbracket_op:
             i += 1  # Move past '['
             class_chars = []
 
             # Collect everything inside the brackets
-            while i < length and tokens[i] != ']':
+            while i < length and tokens[i] != rbracket_op:
                 class_chars.append(tokens[i])
                 i += 1
 
@@ -74,13 +106,12 @@ def preprocess_character_classes(tokens):
             j = 0
             while j < len(class_chars):
                 # Check if it is a character range like [a-z]
-                if j + 2 < len(class_chars) and class_chars[j+1] == '-':
-                    # Use [-1] to get the actual character, ignoring the '\' if it was escaped
-                    start_char = ord(class_chars[j][-1])
-                    end_char = ord(class_chars[j+2][-1])
+                if j + 2 < len(class_chars) and class_chars[j+1] == dash_op:
+                    start_char = ord(class_chars[j].value)
+                    end_char = ord(class_chars[j+2].value)
 
                     for ascii_val in range(start_char, end_char + 1):
-                        expanded.append(chr(ascii_val))
+                        expanded.append(Token(TokenKind.LITERAL, chr(ascii_val)))
                     j += 3  # Skip the 'a', '-' and 'z'
                 else:
                     # It is a character class like [abc]
@@ -89,12 +120,12 @@ def preprocess_character_classes(tokens):
 
             # Join them with or operator and wrap in parentheses
             # So [abc] becomes (a|b|c)
-            result.append('(')
+            result.append(lparen_op)
             for idx, char in enumerate(expanded):
                 result.append(char)
                 if idx < len(expanded) - 1:
-                    result.append('|')
-            result.append(')')
+                    result.append(union_op)
+            result.append(rparen_op)
         else:
             # Not part of a character class, just append the character normally
             result.append(tokens[i])
@@ -109,9 +140,10 @@ def add_concatenation(tokens):
     length = len(tokens)
 
     # Characters that can appear on the left side of a concatenation
-    left_set = set(")*+?")
+    left_set = {Token(TokenKind.OPERATOR, ch) for ch in ")*+?"}
     # Characters that can appear on the right side of a concatenation
-    right_set = set("([")
+    right_set = {Token(TokenKind.OPERATOR, ch) for ch in "(["}
+    concat_op = Token(TokenKind.OPERATOR, '.')
 
     for i in range(length):
         parsed.append(tokens[i])
@@ -123,13 +155,15 @@ def add_concatenation(tokens):
 
             # A '.' is needed if: (Left is alnum or in left_set) and (Right in alnum or in right_set)
             if (is_operand(char1) or char1 in left_set) and (is_operand(char2) or char2 in right_set):
-                parsed.append('.')
+                parsed.append(concat_op)
 
     return parsed
 
 
 def precedence(op):
-    match op:
+    if op.kind != TokenKind.OPERATOR:
+        return 0
+    match op.value:
         case '|':
             return 1
         case '.':
@@ -142,19 +176,21 @@ def precedence(op):
 def postfix_conversion(tokens):
     postfix = []
     stack = []
+    lparen_op = Token(TokenKind.OPERATOR, '(')
+    rparen_op = Token(TokenKind.OPERATOR, ')')
 
     for char in tokens:
         if is_operand(char):
             postfix.append(char)
-        elif char == '(':
+        elif char == lparen_op:
             stack.append(char)
-        elif char == ')':
-            while stack and stack[-1] != '(':
+        elif char == rparen_op:
+            while stack and stack[-1] != lparen_op:
                 postfix.append(stack.pop())
             if stack:
                 stack.pop() # Remove the '('
         else:   # It's an operator: |, ., *, +, or ?
-            while stack and stack[-1] != '(' and precedence(char) <= precedence(stack[-1]):
+            while stack and stack[-1] != lparen_op and precedence(char) <= precedence(stack[-1]):
                 postfix.append(stack.pop())
             stack.append(char)
 
@@ -167,43 +203,45 @@ def postfix_conversion(tokens):
 
 def desugar_postfix(postfix):
     stack = []
+    concat_op = Token(TokenKind.OPERATOR, '.')
+    union_op = Token(TokenKind.OPERATOR, '|')
+    star_op = Token(TokenKind.OPERATOR, '*')
 
-    # The set of operators to check against
-    operators = {'*', '+', '?', '.', '|'}
+    for token in postfix:
+        if token.kind == TokenKind.OPERATOR:
+            match token.value:
+                case '.':
+                    # Concatenation pops two operands
+                    right = stack.pop()
+                    left = stack.pop()
+                    stack.append(left + right + [concat_op])
 
-    for char in postfix:
-        match char:
-            case '.':
-                # Concatenation pops two operands
-                right = stack.pop()
-                left = stack.pop()
-                stack.append(left + right + ['.'])
+                case '|':
+                    # Union pops two operands
+                    right = stack.pop()
+                    left = stack.pop()
+                    stack.append(left + right + [union_op])
 
-            case '|':
-                # Union pops two operands
-                right = stack.pop()
-                left = stack.pop()
-                stack.append(left + right + ['|'])
+                case '*':
+                    # Kleene star pops one operands
+                    operand = stack.pop()
+                    stack.append(operand + [star_op])
 
-            case '*':
-                # Kleene star pops one operands
-                operand = stack.pop()
-                stack.append(operand + ['*'])
+                case '+':
+                    # + pops one operand (A) and pushes AA*
+                    operand = stack.pop()
+                    stack.append(operand + operand + [star_op, concat_op])
 
-            case '+':
-                # + pops one operand (A) and pushes AA*
-                operand = stack.pop()
-                stack.append(operand + operand + ['*', '.'])
+                case '?':
+                    # ? pops one operand (A) and pushes A|ε
+                    operand = stack.pop()
+                    stack.append(operand + [EPSILON_TOKEN, union_op])
 
-            case '?':
-                # ? pops one operand (A) and pushes A|ε
-                # 'ε' denotes an epsilon transition
-                operand = stack.pop()
-                stack.append(operand + ['ε', '|'])
-
-            case _:
-                # It's an operand. Push it to the stack as a list to concatenate later.
-                stack.append([char])
+                case _:
+                    stack.append([token])
+        else:
+            # It's an operand. Push it to the stack as a list to concatenate later.
+            stack.append([token])
 
     # If the regex is valid, the stack will contain exactly one string at the end
     return stack[0] if stack else []

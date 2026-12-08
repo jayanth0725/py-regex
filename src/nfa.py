@@ -1,3 +1,14 @@
+from regex_parser import TokenKind
+
+
+class _Epsilon:
+    def __repr__(self):
+        return "EPSILON"
+
+
+EPSILON = _Epsilon()
+
+
 class State:
     _id_counter = 0
 
@@ -6,7 +17,7 @@ class State:
         self.id = State._id_counter
         State._id_counter += 1
 
-        # Dictionary mapping a character (or 'ε') to a list of destination States
+        # Dictionary mapping a character (or EPSILON) to a list of destination States
         self.transitions = {}
 
     def add_transition(self, char, dest_state):
@@ -26,19 +37,19 @@ def build_nfa(postfix):
     State._id_counter = 0
     stack = []
 
-    for char in postfix:
-        if char == '.':
+    for token in postfix:
+        if token.kind == TokenKind.OPERATOR and token.value == '.':
             # Concatenation
             frag_B = stack.pop()
             frag_A = stack.pop()
 
             # Connect A's accept to B's start with an ε transition
-            frag_A.accept.add_transition('ε', frag_B.start)
+            frag_A.accept.add_transition(EPSILON, frag_B.start)
 
             # The new fragement spans from A's start to B's accept
             stack.append(NFA_Fragment(frag_A.start, frag_B.accept))
 
-        elif char == '|':
+        elif token.kind == TokenKind.OPERATOR and token.value == '|':
             # Union
             frag_B = stack.pop()
             frag_A = stack.pop()
@@ -47,16 +58,16 @@ def build_nfa(postfix):
             accept = State()
 
             # ε transitions from the new start state to both fragments
-            start.add_transition('ε', frag_A.start)
-            start.add_transition('ε', frag_B.start)
+            start.add_transition(EPSILON, frag_A.start)
+            start.add_transition(EPSILON, frag_B.start)
 
             # ε transitions from both fragments to the new accept
-            frag_A.accept.add_transition('ε', accept)
-            frag_B.accept.add_transition('ε', accept)
+            frag_A.accept.add_transition(EPSILON, accept)
+            frag_B.accept.add_transition(EPSILON, accept)
 
             stack.append(NFA_Fragment(start, accept))
 
-        elif char == '*':
+        elif token.kind == TokenKind.OPERATOR and token.value == '*':
             # Kleene Star
             frag_A = stack.pop()
 
@@ -64,24 +75,30 @@ def build_nfa(postfix):
             accept = State()
 
             # Loop back to the start of A, and skip to the accept state
-            frag_A.accept.add_transition('ε', frag_A.start)
-            frag_A.accept.add_transition('ε', accept)
+            frag_A.accept.add_transition(EPSILON, frag_A.start)
+            frag_A.accept.add_transition(EPSILON, accept)
 
             # Enter A, or bypass A entirely (O occurrences)
-            start.add_transition('ε', frag_A.start)
-            start.add_transition('ε', accept)
+            start.add_transition(EPSILON, frag_A.start)
+            start.add_transition(EPSILON, accept)
+
+            stack.append(NFA_Fragment(start, accept))
+
+        elif token.kind == TokenKind.EPSILON:
+            # Base Case (ε from desugaring)
+            start = State()
+            accept = State()
+
+            start.add_transition(EPSILON, accept)
 
             stack.append(NFA_Fragment(start, accept))
 
         else:
-            # Base Case (Literal character or 'ε' from desugaring)
+            # Base Case (Literal character)
             start = State()
             accept = State()
 
-            # If the token is escaped (eg. '\.'), extract just the '.'
-            char_val = char[-1] if char.startswith('\\') else char
-
-            start.add_transition(char_val, accept)
+            start.add_transition(token.value, accept)
 
             stack.append(NFA_Fragment(start, accept))
 

@@ -1,3 +1,7 @@
+from nfa import EPSILON
+from regex_parser import TokenKind
+
+
 def epsilon_closure(nfa_states):
     # Computes the epsilon-closure for a set of NFA states.
     # nfa_states: an iterable (list or set) of State objects.
@@ -7,9 +11,9 @@ def epsilon_closure(nfa_states):
     while stack:
         current_state = stack.pop()
 
-        # Check if the current state has any 'ε' transitions
-        if 'ε' in current_state.transitions:
-            for next_state in current_state.transitions['ε']:
+        # Check if the current state has any epsilon transitions
+        if EPSILON in current_state.transitions:
+            for next_state in current_state.transitions[EPSILON]:
                 # If we haven't visited this state yet, add it to our closure and stack
                 if next_state not in closure:
                     closure.add(next_state)
@@ -22,13 +26,11 @@ def epsilon_closure(nfa_states):
 
 def build_dfa(nfa_start, nfa_accept, postfix):
     # Extract the active alphabet (sorted in ASCII order)
-    operators = {'*', '+', '?', '.', '|', 'ε'}
-    alphabet_set = set()
-    for char in postfix:
-        if char not in operators:
-            alphabet_set.add(char[-1] if char.startswith('\\') else char)
+    alphabet_set = {
+        token.value for token in postfix if token.kind == TokenKind.LITERAL
+    }
 
-    alphabet = sorted(list(alphabet_set))
+    alphabet = sorted(alphabet_set)
 
     # Dictionary mapping a frozenset of NFA states -> DFA integer ID
     dfa_states = {}
