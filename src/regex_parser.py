@@ -15,13 +15,14 @@ class Token:
 
 
 EPSILON_TOKEN = Token(TokenKind.EPSILON)
-OPERATOR_CHARS = set("+*|.()+?[]-")
+OPERATOR_CHARS = set("+*|.()+?[]")
 
 
 def tokenise_regex(regex_str):
     tokens = []
     i = 0
     length = len(regex_str)
+    in_char_class = False
 
     while i < length:
         if regex_str[i] == '\\' and i + 1 < length:
@@ -29,8 +30,19 @@ def tokenise_regex(regex_str):
             tokens.append(Token(TokenKind.LITERAL, regex_str[i+1]))
             i += 2
         else:
-            kind = TokenKind.OPERATOR if regex_str[i] in OPERATOR_CHARS else TokenKind.LITERAL
-            tokens.append(Token(kind, regex_str[i]))
+            char = regex_str[i]
+            if char == '[':
+                in_char_class = True
+                tokens.append(Token(TokenKind.OPERATOR, char))
+            elif char == ']':
+                in_char_class = False
+                tokens.append(Token(TokenKind.OPERATOR, char))
+            elif char == '-' and in_char_class:
+                tokens.append(Token(TokenKind.OPERATOR, char))
+            elif char in OPERATOR_CHARS:
+                tokens.append(Token(TokenKind.OPERATOR, char))
+            else:
+                tokens.append(Token(TokenKind.LITERAL, char))
             i += 1
 
     return tokens
