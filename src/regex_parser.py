@@ -31,18 +31,22 @@ def tokenise_regex(regex_str):
             i += 2
         else:
             char = regex_str[i]
-            if char == '[':
-                in_char_class = True
-                tokens.append(Token(TokenKind.OPERATOR, char))
-            elif char == ']':
-                in_char_class = False
-                tokens.append(Token(TokenKind.OPERATOR, char))
-            elif char == '-' and in_char_class:
-                tokens.append(Token(TokenKind.OPERATOR, char))
-            elif char in OPERATOR_CHARS:
-                tokens.append(Token(TokenKind.OPERATOR, char))
+            if in_char_class:
+                if char == ']':
+                    in_char_class = False
+                    tokens.append(Token(TokenKind.OPERATOR, char))
+                elif char == '-':
+                    tokens.append(Token(TokenKind.OPERATOR, char))
+                else:
+                    tokens.append(Token(TokenKind.LITERAL, char))
             else:
-                tokens.append(Token(TokenKind.LITERAL, char))
+                if char == '[':
+                    in_char_class = True
+                    tokens.append(Token(TokenKind.OPERATOR, char))
+                elif char in OPERATOR_CHARS:
+                    tokens.append(Token(TokenKind.OPERATOR, char))
+                else:
+                    tokens.append(Token(TokenKind.LITERAL, char))
             i += 1
 
     return tokens
@@ -88,6 +92,30 @@ def is_malformed(tokens):
     if tokens.count(lbracket_op) != tokens.count(rbracket_op):
         return True
 
+    # Validate character classes (non-empty and valid ranges)
+    dash_op = Token(TokenKind.OPERATOR, "-")
+    i = 0
+    while i < len(tokens):
+        if tokens[i] == lbracket_op:
+            i += 1
+            class_chars = []
+            while i < len(tokens) and tokens[i] != rbracket_op:
+                class_chars.append(tokens[i])
+                i += 1
+
+            if i >= len(tokens) or not class_chars:
+                return True
+
+            j = 0
+            while j < len(class_chars):
+                if j + 2 < len(class_chars) and class_chars[j + 1] == dash_op:
+                    if ord(class_chars[j].value) > ord(class_chars[j + 2].value):
+                        return True
+                    j += 3
+                else:
+                    j += 1
+        i += 1
+
     return False
 
 
@@ -113,6 +141,9 @@ def preprocess_character_classes(tokens):
                 class_chars.append(tokens[i])
                 i += 1
 
+            if not class_chars:
+                raise ValueError("Empty character class")
+
             # Expand ranges ([a-z]) and individual characters ([abc])
             expanded = []
             j = 0
@@ -121,13 +152,15 @@ def preprocess_character_classes(tokens):
                 if j + 2 < len(class_chars) and class_chars[j+1] == dash_op:
                     start_char = ord(class_chars[j].value)
                     end_char = ord(class_chars[j+2].value)
+                    if start_char > end_char:
+                        raise ValueError(f"Invalid character range: {class_chars[j].value}-{class_chars[j+2].value}")
 
                     for ascii_val in range(start_char, end_char + 1):
                         expanded.append(Token(TokenKind.LITERAL, chr(ascii_val)))
                     j += 3  # Skip the 'a', '-' and 'z'
                 else:
                     # It is a character class like [abc]
-                    expanded.append(class_chars[j])
+                    expanded.append(Token(TokenKind.LITERAL, class_chars[j].value))
                     j += 1
 
             # Join them with or operator and wrap in parentheses
